@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "doc-parse-lite"
+version = "0.1.0"
+description = "CPU-first document extraction (PP-DocLayoutV4 + PP-OCRv6 small + LynxTSR) with bundled ONNX models"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "onnxruntime",
+    "lynxtsr==0.2.0",
+    "numpy",
+    "opencv-python-headless",
+    "pyclipper",
+    "pyyaml",
+    "pillow",
+    "pypdfium2",
+]
+
+[project.optional-dependencies]
+app = [
+    "fastapi",
+    "uvicorn",
+    "python-multipart",
+]
+mcp = [
+    "mcp>=1.2",
+]
+all = [
+    "fastapi",
+    "uvicorn",
+    "python-multipart",
+    "mcp>=1.2",
+]
+
+[project.scripts]
+doc-parse-lite = "doc_parse_lite.cli:main"
+doc-parse-lite-app = "doc_parse_lite.app:main"
+doc-parse-lite-mcp = "doc_parse_lite.mcp_server:main"
+
+[tool.setuptools.packages.find]
+include = ["doc_parse_lite*"]
+
+[tool.setuptools.package-data]
+doc_parse_lite = [
+    "static/*",
+    "models/paddle/layout/*",
+    "models/paddle/det/*",
+    "models/paddle/rec/*",
+    "models/lynxtsr/*",
+    "models/chart-type-class/*",
+]
