@@ -19,6 +19,8 @@ from pathlib import Path
 from .cli import SUFFIXES, collect
 from .engine import PaddleOCRStack, load_pages, page_count
 from .markdown import document_markdown
+from .marks import mark_markdown
+from .onnx_cpu import active_provider_label
 from .paths import inspect_models, resolve_models_dir
 
 
@@ -59,11 +61,13 @@ class _EngineHolder:
     """Thread-safe lazy holder for PaddleOCRStack."""
 
     def __init__(self, *, cpu_threads=0, table_model="lynx",
-                 chart_type_mode="metadata", models_dir=None):
+                 chart_type_mode="metadata", marks=True, models_dir=None):
         self.config = {
             "cpu_threads": cpu_threads,
             "table_model": table_model,
             "chart_type_mode": chart_type_mode,
+            "marks": marks,
+            "provider": active_provider_label(),
             "models_dir": str(resolve_models_dir(models_dir)),
         }
         self._models_dir = models_dir
@@ -196,6 +200,8 @@ def create_server(holder: _EngineHolder):
         t0 = time.time()
         docs = holder.parse_selected(file_path, set(selected), use_text_layer=not ocr_only)
         md = document_markdown([(d["page"], d["blocks"]) for d in docs], source=file_path.name)
+        if holder.config["marks"]:
+            md = mark_markdown(file_path, md, pages=[d["page"] for d in docs])
         elapsed = round(time.time() - t0, 2)
 
         payload: dict = {
@@ -208,7 +214,7 @@ def create_server(holder: _EngineHolder):
         if out_path:
             dest = Path(out_path).expanduser().resolve()
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(md.encode("utf-8"))
+            dest.write_bytes(md.encode("utf-8", errors="replace"))
             payload["out_path"] = str(dest)
             if include_blocks:
                 json_dest = dest.with_suffix(".json")
@@ -255,7 +261,9 @@ def create_server(holder: _EngineHolder):
                 docs = holder.parse_selected(file_path, set(range(1, n_pages + 1)), use_text_layer=not ocr_only)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 md = document_markdown([(d["page"], d["blocks"]) for d in docs], source=file_path.name)
-                dest.write_bytes(md.encode("utf-8"))
+                if holder.config["marks"]:
+                    md = mark_markdown(file_path, md)
+                dest.write_bytes(md.encode("utf-8", errors="replace"))
                 if write_json:
                     dest.with_suffix(".json").write_text(
                         json.dumps(docs, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -292,6 +300,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                     help="ONNX Runtime intra-op threads per model (0: automatic)")
     ap.add_argument("--table-model", choices=["lynx", "rules"], default="lynx")
     ap.add_argument("--chart-type-mode", choices=["off", "metadata"], default="metadata")
+    ap.add_argument("--no-marks", action="store_true",
+                    help="disable born-digital PDF strikeout/underline restoration (shrike)")
     ap.add_argument("--models-dir", type=Path, default=None,
                     help="model root directory (defaults to DOC_PARSE_LITE_MODELS_DIR, local models/, or user cache)")
     ap.add_argument("--transport", choices=["stdio", "streamable-http", "sse"], default="stdio",
@@ -305,6 +315,7 @@ def main(argv=None):
         cpu_threads=args.cpu_threads,
         table_model=args.table_model,
         chart_type_mode=args.chart_type_mode,
+        marks=not args.no_marks,
         models_dir=args.models_dir,
     )
     server = create_server(holder)

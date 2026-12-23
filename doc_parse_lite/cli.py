@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .engine import PaddleOCRStack, load_pages
 from .markdown import document_markdown
+from .marks import mark_markdown
 
 SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp"}
 
@@ -42,6 +43,8 @@ def main(argv=None):
     ap.add_argument("--table-model", choices=["lynx", "rules"], default="lynx")
     ap.add_argument("--chart-type-mode", choices=["off", "metadata"], default="metadata",
                     help="off: skip chart classification; metadata: classify charts for JSON/Markdown labels")
+    ap.add_argument("--no-marks", action="store_true",
+                    help="disable born-digital PDF strikeout/underline restoration (shrike)")
     a = ap.parse_args(argv)
     jobs = collect(a.inputs, a.recursive)
     if a.skip_existing:
@@ -64,7 +67,9 @@ def main(argv=None):
                 docs.append({"page": i, "markdown": r.markdown, "blocks": r.blocks, "timings": r.timings, "counts": r.counts})
             dest.parent.mkdir(parents=True, exist_ok=True)
             md = document_markdown([(d["page"], d["blocks"]) for d in docs], source=f.name)
-            dest.write_bytes(md.encode("utf-8"))
+            if not a.no_marks:
+                md = mark_markdown(f, md)
+            dest.write_bytes(md.encode("utf-8", errors="replace"))
             if not a.md_only:
                 dest.with_suffix(".json").write_text(json.dumps(docs, ensure_ascii=False, indent=2), encoding="utf-8")
             pages += len(docs)

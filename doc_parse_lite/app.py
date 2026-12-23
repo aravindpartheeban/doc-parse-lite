@@ -16,6 +16,8 @@ from fastapi.staticfiles import StaticFiles
 
 from .engine import PaddleOCRStack, load_pages, page_count
 from .markdown import document_markdown
+from .marks import mark_markdown
+from .onnx_cpu import active_provider_label
 
 STATIC = Path(__file__).resolve().parent / "static"
 SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp"}
@@ -64,7 +66,10 @@ def run_batch(job):
                 it["done"] += 1
             dest = (out / it["name"]).with_suffix(".md")
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(document_markdown(pages, source=Path(it["name"]).name).encode("utf-8"))
+            md = document_markdown(pages, source=Path(it["name"]).name)
+            if job.get("marks", True):
+                md = mark_markdown(it["path"], md)
+            dest.write_bytes(md.encode("utf-8", errors="replace"))
             it["status"] = "done"
         except Exception as e:
             it["status"], it["error"] = ("cancelled", None) if job["cancel"] else ("failed", str(e))
@@ -80,7 +85,9 @@ def _public(job):
 def create_app(args):
     app = FastAPI()
     work_dir = Path(args.work_dir).expanduser().resolve() if args.work_dir else Path.cwd() / "output"
-    devices = {"layout": "CPU", "det": "CPU", "rec": "CPU"}
+    provider_label = active_provider_label()
+    device_short = "DML" if provider_label.startswith("DirectML") else "CPU"
+    devices = {"layout": device_short, "det": device_short, "rec": device_short}
 
     def doc_or_404(doc_id, n=None):
         doc = DOCS.get(doc_id)
@@ -92,8 +99,10 @@ def create_app(args):
     def health():
         return {"status": ENGINE["status"], "error": ENGINE["error"], "devices": devices, "modes": MODES, "batch": True,
                 "chart_type_mode": args.chart_type_mode,
-                "engine": f"CPU ONNX Runtime (FP32) · PP-DocLayoutV4 · PP-OCRv6 small det/rec · "
-                          f"tables: {args.table_model} · chart type mode: {args.chart_type_mode}"}
+                "marks": not args.no_marks,
+                "engine": f"{provider_label} ONNX Runtime (FP32) · PP-DocLayoutV4 · PP-OCRv6 small det/rec · "
+                          f"tables: {args.table_model} · chart type mode: {args.chart_type_mode}"
+                          f"{' · marks: shrike' if not args.no_marks else ''}"}
 
     @app.post("/api/documents")
     async def upload(file: UploadFile = File(...)):
@@ -108,7 +117,7 @@ def create_app(args):
             pages = list(load_pages(path))
         except Exception as e:
             raise HTTPException(400, f"Could not read file: {e}")
-        DOCS[doc_id] = {"name": file.filename, "pages": pages, "results": {}}
+        DOCS[doc_id] = {"name": file.filename, "path": path, "pages": pages, "results": {}}
         return {"id": doc_id, "name": file.filename, "pages": len(pages), "sizes": [list(p[0].size) for p in pages]}
 
     @app.get("/api/documents/{doc_id}/pages/{n}.png")
@@ -131,8 +140,11 @@ def create_app(args):
                     t = time.time()
                     r = ENGINE["stack"].parse_page(image, pdf_page, use_text_layer=mode == "auto",
                                                    on_event=lambda kind, data: events.put({"type": kind, **data}))
+                    md = r.markdown
+                    if not args.no_marks:
+                        md = mark_markdown(doc.get("path"), md, pages=[n])
                     timings = {k: v for k, v in r.timings.items() if k != "total"}
-                    payload = {"page": n, "markdown": r.markdown, "blocks": r.blocks, "warnings": [],
+                    payload = {"page": n, "markdown": md, "blocks": r.blocks, "warnings": [],
                                "seconds": round(time.time() - t, 1), "timings": timings, "counts": r.counts}
                     doc["results"][n] = payload
                     events.put({"type": "done", "result": payload})
@@ -156,6 +168,8 @@ def create_app(args):
         pages = [(k, doc["results"][k]["blocks"]) for k in sorted(doc["results"])]
         name = Path(doc["name"] or "document").stem + ".md"
         md = document_markdown(pages, source=doc["name"] or None, page_count=len(doc["pages"]))
+        if not args.no_marks and pages:
+            md = mark_markdown(doc.get("path"), md, pages=[p for p, _ in pages])
         return Response(md, media_type="text/markdown",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
@@ -183,7 +197,8 @@ def create_app(args):
                           "seconds": 0, "error": None})
         if not items:
             raise HTTPException(400, "No PDFs or images in the selection")
-        job = {"id": job_id, "status": "queued", "out": str(out.resolve()), "mode": mode, "files": items, "cancel": False}
+        job = {"id": job_id, "status": "queued", "out": str(out.resolve()), "mode": mode,
+               "marks": not args.no_marks, "files": items, "cancel": False}
         BATCHES[job_id] = job
         threading.Thread(target=run_batch, args=(job,), daemon=True).start()
         return _public(job)
@@ -227,6 +242,8 @@ def main():
     ap.add_argument("--cpu-threads", type=int, default=0)
     ap.add_argument("--table-model", choices=["lynx", "rules"], default="lynx")
     ap.add_argument("--chart-type-mode", choices=["off", "metadata"], default="metadata")
+    ap.add_argument("--no-marks", action="store_true",
+                    help="disable born-digital PDF strikeout/underline restoration (shrike)")
     ap.add_argument("--models-dir", type=Path, default=None,
                     help="model root directory (defaults to DOC_PARSE_LITE_MODELS_DIR, local models/, or user cache)")
     ap.add_argument("--work-dir", type=Path, default=None,

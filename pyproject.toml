@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "doc-parse-lite"
 version = "0.1.0"
-description = "CPU-first document extraction (PP-DocLayoutV4 + PP-OCRv6 small + LynxTSR) with bundled ONNX models"
+description = "CPU/DirectML document extraction (PP-DocLayoutV4 + PP-OCRv6 small + LynxTSR + shrike) with bundled ONNX models"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -51,4 +51,7 @@ doc_parse_lite = [
     "models/paddle/rec/*",
     "models/lynxtsr/*",
     "models/chart-type-class/*",
+    "_shrike/LICENSE",
+    "_shrike/data/*",
+    "_shrike/models/*",
 ]

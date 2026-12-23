@@ -1116,7 +1116,7 @@ def pdf_words(pdf_page):
 
         for i in range(n):
             code = C.FPDFText_GetUnicode(tp.raw, i)
-            ch = "\ufffd" if C.FPDFText_HasUnicodeMapError(tp.raw, i) else chr(code) if code else ""
+            ch = "\ufffd" if (C.FPDFText_HasUnicodeMapError(tp.raw, i) or 0xD800 <= code <= 0xDFFF) else chr(code) if code else ""
             if ch == "\x02":  # PDFium's marker for a line-end hyphen it joined across the break: keep "word-" / "rest"
                 if cur:
                     cur[4] += "-"
@@ -1193,7 +1193,14 @@ def _word_item(w, zoom):
 
 
 def _bad_char(c):
-    return c == "\ufffd" or unicodedata.category(c) in ("Co", "Cc")
+    return c == "\ufffd" or unicodedata.category(c) in ("Co", "Cc", "Cs")
+
+
+def sanitize_text(text):
+    """Replace lone UTF-16 surrogates so UTF-8 encoding never fails on broken PDF CMaps."""
+    if not text:
+        return text
+    return "".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in text)
 
 
 def fix_pua(words, pua):
@@ -1209,7 +1216,7 @@ def text_layer_text(words):
     words = sorted(words, key=lambda w: (w[5], w[6], w[7]))
     if not words:
         return "", False
-    text = " ".join(w[4] for w in words)
+    text = sanitize_text(" ".join(w[4] for w in words))
     bad = sum(map(_bad_char, text))
     letters = sum(c.isalnum() for c in text)
     ok = bad == 0 and letters / max(len(text.replace(" ", "")), 1) >= 0.5 and len(MATHY.findall(text)) <= 2
