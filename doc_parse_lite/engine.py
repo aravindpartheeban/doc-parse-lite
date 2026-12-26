@@ -35,7 +35,8 @@ DET_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 DET_STD = np.array([0.229, 0.224, 0.225], np.float32)
 REC_H, REC_WIDTHS, REC_BATCH = 48, (320, 640, 1280), 8
 REC_ZOOM = 4.0  # >zoom: PDF text lines outside tables are recognised from a render at this zoom (0 = page image)
-IGNORED = {"number", "footnote", "header", "header_image", "footer", "footer_image", "aside_text"}
+IGNORED = set()  # kept for compatibility; layout labels are preserved rather than silently dropped
+MARGIN_LABELS = {"header", "footer", "number", "aside_text"}
 IMAGE_LABELS = {"image", "header_image", "footer_image", "seal"}
 CHART = "chart"  # rendered as an image placeholder, but its text (title, axes, legend, data labels) is kept
 CHART_VALUE = re.compile(r"^[(+\-−–]?[$£€¥]?\d[\d.,]*\)?\s?(%|bn|m|k)?$", re.I)  # a printed data value: 12.5%, -0.37, (3.1), £1,086m

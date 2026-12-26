@@ -5,7 +5,7 @@ from .marks import mark_markdown
 from .onnx_cpu import active_provider_label, has_dml
 from .paths import MODELS_ENV_VAR, bundled_models_dir, inspect_models, resolve_models_dir
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "MODELS_ENV_VAR",
