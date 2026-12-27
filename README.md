@@ -4,17 +4,17 @@
 
 <br><br>
 
-[![Version](https://img.shields.io/static/v1?label=Release&message=v0.2.0&color=10B981&style=flat&logo=github&logoColor=white)](https://github.com/aravindpartheeban/doc-parse-lite/releases/tag/v0.2.0)
-[![Python](https://img.shields.io/static/v1?label=Python&message=3.11%2B&color=3776AB&style=flat&logo=python&logoColor=white)](https://python.org)
-[![ONNX Runtime](https://img.shields.io/static/v1?label=Engine&message=ONNX%20Runtime%20CPU%20%7C%20DirectML&color=38BDF8&style=flat&logo=onnx&logoColor=white)](https://onnxruntime.ai)
-[![Size](https://img.shields.io/static/v1?label=Size&message=~127%20MiB%20Bundled&color=10B981&style=flat&logo=pypi&logoColor=white)](https://github.com/aravindpartheeban/doc-parse-lite)
-[![License](https://img.shields.io/static/v1?label=License&message=Apache%202.0&color=64748B&style=flat)](https://github.com/aravindpartheeban/doc-parse-lite/blob/main/LICENSE)
+[![Version](https://flat.badgen.net/badge/Release/v0.2.0/10B981?icon=github)](https://github.com/aravindpartheeban/doc-parse-lite/releases/tag/v0.2.0)
+[![Python](https://flat.badgen.net/badge/Python/3.11%2B/3776AB)](https://python.org)
+[![ONNX Runtime](https://flat.badgen.net/badge/Engine/ONNX%20CPU%20%7C%20DirectML/38BDF8)](https://onnxruntime.ai)
+[![Size](https://flat.badgen.net/badge/Size/~127%20MiB%20Bundled/10B981)](https://github.com/aravindpartheeban/doc-parse-lite)
+[![License](https://flat.badgen.net/badge/License/Apache%202.0/64748B)](https://github.com/aravindpartheeban/doc-parse-lite/blob/main/LICENSE)
 
 <h3>CPU-First Document Extraction &bull; PDF &amp; Images to Structured Markdown &amp; JSON</h3>
 
 *Zero cloud APIs. Zero usage costs. Runs 100% locally on standard CPU &amp; DirectML hardware.*
 
-[Features](#features) &bull; [Benchmarks](#benchmarks-parsebench-2-no-charts) &bull; [Installation](#installation) &bull; [SDK &amp; CLI](#usage) &bull; [Web App](#web-app) &bull; [MCP Server](#mcp-server) &bull; [Models](#bundled-models)
+**[Features](#features)** · **[Benchmarks](#benchmarks-parsebench-2-no-charts)** · **[Installation](#installation)** · **[SDK & CLI](#usage)** · **[Web App](#web-app)** · **[MCP Server](#mcp-server)** · **[Models](#bundled-models)**
 
 </div>
 
