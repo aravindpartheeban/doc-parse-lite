@@ -4,11 +4,11 @@
 
 <br><br>
 
-[![Version](https://img.shields.io/badge/Release-v0.2.0-10B981?style=flat&logo=github&logoColor=white)](https://github.com/aravindpartheeban/doc-parse-lite/releases/tag/v0.2.0)
-[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat&logo=python&logoColor=white)](https://python.org)
-[![ONNX Runtime](https://img.shields.io/badge/Engine-ONNX_Runtime_CPU_%7C_DirectML-38BDF8?style=flat&logo=onnx&logoColor=white)](https://onnxruntime.ai)
-[![Size](https://img.shields.io/badge/Size-~127_MiB_(All_Bundled)-10B981?style=flat&logo=pypi&logoColor=white)](https://github.com/aravindpartheeban/doc-parse-lite)
-[![License](https://img.shields.io/badge/License-Apache_2.0-64748B?style=flat)](https://github.com/aravindpartheeban/doc-parse-lite/blob/main/LICENSE)
+[![Version](https://img.shields.io/static/v1?label=Release&message=v0.2.0&color=10B981&style=flat&logo=github&logoColor=white)](https://github.com/aravindpartheeban/doc-parse-lite/releases/tag/v0.2.0)
+[![Python](https://img.shields.io/static/v1?label=Python&message=3.11%2B&color=3776AB&style=flat&logo=python&logoColor=white)](https://python.org)
+[![ONNX Runtime](https://img.shields.io/static/v1?label=Engine&message=ONNX%20Runtime%20CPU%20%7C%20DirectML&color=38BDF8&style=flat&logo=onnx&logoColor=white)](https://onnxruntime.ai)
+[![Size](https://img.shields.io/static/v1?label=Size&message=~127%20MiB%20Bundled&color=10B981&style=flat&logo=pypi&logoColor=white)](https://github.com/aravindpartheeban/doc-parse-lite)
+[![License](https://img.shields.io/static/v1?label=License&message=Apache%202.0&color=64748B&style=flat)](https://github.com/aravindpartheeban/doc-parse-lite/blob/main/LICENSE)
 
 <h3>CPU-First Document Extraction &bull; PDF &amp; Images to Structured Markdown &amp; JSON</h3>
 
