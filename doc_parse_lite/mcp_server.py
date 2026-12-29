@@ -19,7 +19,7 @@ from pathlib import Path
 from .cli import SUFFIXES, collect
 from .engine import PaddleOCRStack, load_pages, page_count
 from .markdown import document_markdown
-from .marks import mark_markdown
+from .marks import mark_markdown, ocr_items_for_page
 from .onnx_cpu import active_provider_label
 from .paths import inspect_models, resolve_models_dir
 
@@ -96,6 +96,7 @@ class _EngineHolder:
     def parse_selected(self, file_path: Path, target_pages: set[int], use_text_layer: bool):
         stack = self.get()
         docs = []
+        ocr_words = {}
         with self._lock, contextlib.redirect_stdout(sys.stderr):
             for idx, (img, pdf_page) in enumerate(load_pages(file_path), 1):
                 if idx not in target_pages:
@@ -108,7 +109,9 @@ class _EngineHolder:
                     "timings": res.timings,
                     "counts": res.counts,
                 })
-        return docs
+                if res.ocr_lines:
+                    ocr_words[idx] = ocr_items_for_page(res.ocr_lines, file_path, zoom=res.zoom, page=idx)
+        return docs, ocr_words
 
     def status(self) -> dict:
         loaded = self._stack is not None
@@ -198,10 +201,16 @@ def create_server(holder: _EngineHolder):
             total = page_count(file_path)
         selected = parse_page_range(pages, total)
         t0 = time.time()
-        docs = holder.parse_selected(file_path, set(selected), use_text_layer=not ocr_only)
+        docs, ocr_words = holder.parse_selected(file_path, set(selected), use_text_layer=not ocr_only)
         md = document_markdown([(d["page"], d["blocks"]) for d in docs], source=file_path.name)
         if holder.config["marks"]:
-            md = mark_markdown(file_path, md, pages=[d["page"] for d in docs])
+            md = mark_markdown(
+                file_path,
+                md,
+                pages=[d["page"] for d in docs],
+                ocr_words=ocr_words,
+                mode="image" if ocr_only else "auto",
+            )
         elapsed = round(time.time() - t0, 2)
 
         payload: dict = {
@@ -258,11 +267,17 @@ def create_server(holder: _EngineHolder):
             try:
                 with contextlib.redirect_stdout(sys.stderr):
                     n_pages = page_count(file_path)
-                docs = holder.parse_selected(file_path, set(range(1, n_pages + 1)), use_text_layer=not ocr_only)
+                docs, ocr_words = holder.parse_selected(file_path, set(range(1, n_pages + 1)), use_text_layer=not ocr_only)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 md = document_markdown([(d["page"], d["blocks"]) for d in docs], source=file_path.name)
                 if holder.config["marks"]:
-                    md = mark_markdown(file_path, md)
+                    md = mark_markdown(
+                        file_path,
+                        md,
+                        pages=[d["page"] for d in docs],
+                        ocr_words=ocr_words,
+                        mode="image" if ocr_only else "auto",
+                    )
                 dest.write_bytes(md.encode("utf-8", errors="replace"))
                 if write_json:
                     dest.with_suffix(".json").write_text(

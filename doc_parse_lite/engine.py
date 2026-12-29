@@ -5,6 +5,7 @@ dynamic batches rather than padded fixed batches, and table structure uses LynxT
 """
 import ctypes
 import json
+import logging
 import math
 import re
 import threading
@@ -30,7 +31,7 @@ LYNX_MODEL_DIR = MODELS_ROOT / "lynxtsr"
 CHART_MODEL_DIR = MODELS_ROOT / "chart-type-class"
 CHART_TYPE_MIN_CONFIDENCE = 0.8
 LAYOUT_SIZE = 800
-DET_SHAPE = (1600, 1152)  # H, W canvas for text detection (page is fitted + padded)
+DET_SHAPE = (1600, 1152)  # H, W portrait canvas for text detection; landscape pages flip to (1152, 1600)
 DET_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 DET_STD = np.array([0.229, 0.224, 0.225], np.float32)
 REC_H, REC_WIDTHS, REC_BATCH = 48, (320, 640, 1280), 8
@@ -54,6 +55,8 @@ class PageResult:
     blocks: list
     timings: dict = field(default_factory=dict)
     counts: dict = field(default_factory=dict)
+    ocr_lines: list = field(default_factory=list)
+    zoom: float = 2.0
 
 
 class ChartTypeClassifier:
@@ -105,7 +108,7 @@ class PaddleOCRStack:
         self.layout = self._compile("layout")
         self.det = self._compile("det")
         self.rec = self._compile("rec")
-        self._det_canvas = None
+        self._det_canvases = {}
         self._rec_buffers = OrderedDict()
         if table_model not in {"lynx", "rules"}:
             raise ValueError("table_model must be lynx or rules")
@@ -122,9 +125,40 @@ class PaddleOCRStack:
         self.chart_type_mode = chart_type_mode
         self.chart_classifier = None
         if chart_type_mode != "off":
-            t = time.time()
-            self.chart_classifier = ChartTypeClassifier(cpu_threads, models_dir=self.models_root)
-            self.compile_s["chart_type"] = round(time.time() - t, 1)
+            model_file = self.chart_model_dir / "model.onnx"
+            classes_file = self.chart_model_dir / "classes.json"
+            preprocess_file = self.chart_model_dir / "preprocess.json"
+            if model_file.is_file() and classes_file.is_file() and preprocess_file.is_file():
+                t = time.time()
+                self.chart_classifier = ChartTypeClassifier(cpu_threads, models_dir=self.models_root)
+                self.compile_s["chart_type"] = round(time.time() - t, 1)
+            else:
+                logging.getLogger(__name__).warning(
+                    "chart classifier not found under %s; continuing with chart classification disabled",
+                    self.chart_model_dir,
+                )
+
+    def session_providers(self) -> dict[str, list[str]]:
+        """Return actual active ONNX Runtime execution providers per loaded session."""
+        def _provs(sess):
+            return list(sess.get_providers()) if sess is not None and hasattr(sess, "get_providers") else []
+
+        out = {
+            "layout": _provs(self.layout),
+            "det": _provs(self.det),
+            "rec": _provs(self.rec),
+        }
+        if self.lynx is not None:
+            reader = getattr(self.lynx, "reader", None)
+            splitter = getattr(reader, "splitter", None)
+            head = getattr(reader, "head", None)
+            if splitter is not None:
+                out["lynx_splitter"] = _provs(splitter)
+            if head is not None:
+                out["lynx_head"] = _provs(head)
+        if self.chart_classifier is not None:
+            out["chart_type"] = _provs(self.chart_classifier.session)
+        return out
 
     def _compile(self, name, key=None):
         t = time.time()
@@ -159,22 +193,24 @@ class PaddleOCRStack:
     # ---------- text detection (DB) ----------
     def _det_input(self, bgr):
         h, w = bgr.shape[:2]
-        H, W = DET_SHAPE
+        H, W = (DET_SHAPE[1], DET_SHAPE[0]) if w > h else DET_SHAPE
         s = min(H / h, W / w)
         nh, nw = int(h * s), int(w * s)
-        if self._det_canvas is None:
-            self._det_canvas = np.zeros((1, 3, H, W), np.float32)
+        canvas = self._det_canvases.get((H, W))
+        if canvas is None:
+            canvas = np.zeros((1, 3, H, W), np.float32)
+            self._det_canvases[(H, W)] = canvas
         else:
             if nh < H:
-                self._det_canvas[:, :, nh:, :] = 0.0
+                canvas[:, :, nh:, :] = 0.0
             if nw < W:
-                self._det_canvas[:, :, :nh, nw:] = 0.0
+                canvas[:, :, :nh, nw:] = 0.0
         img = cv2.resize(bgr, (nw, nh)).astype(np.float32)
         cv2.divide(img, 255.0, dst=img)
         cv2.subtract(img, DET_MEAN, dst=img)
         cv2.divide(img, DET_STD, dst=img)
-        self._det_canvas[0, :, :nh, :nw] = img.transpose(2, 0, 1)
-        return {"x": self._det_canvas}, s, nh, nw
+        canvas[0, :, :nh, :nw] = img.transpose(2, 0, 1)
+        return {"x": canvas}, s, nh, nw
 
     def detect_text(self, bgr):
         feed, s, nh, nw = self._det_input(bgr)
@@ -413,7 +449,7 @@ class PaddleOCRStack:
         timings = {"layout": round(t_layout, 2), "det": round(t_det, 2), "rec": round(t_rec, 2),
                    "table": round(t_table, 2), "total": round(time.time() - t0, 2)}
         from .markdown import page_markdown  # here, not at the top: markdown.py imports helpers from this module
-        return PageResult(page_markdown(blocks), blocks, timings, counts)
+        return PageResult(page_markdown(blocks), blocks, timings, counts, ocr_lines=lines, zoom=zoom)
 
     def pua_map(self, bgr, words, zoom, hires=None, per_char=3):
         """Learn what private-use code points in the PDF text layer stand for (fonts often map ligatures such as
@@ -1252,19 +1288,36 @@ def page_count(path):
     if Path(path).suffix.lower() != ".pdf":
         return 1
     with PDFIUM_LOCK:
-        return len(open_pdf(path))
+        doc = open_pdf(path)
+        try:
+            return len(doc)
+        finally:
+            doc.close()
 
 
 def load_pages(path, zoom=2.0):
-    """Yield (rgb PIL image, pypdfium2 page or None)."""
+    """Yield (rgb PIL image, pypdfium2 page or None).
+
+    Closes each page after yielding and closes the PDFium document when iteration ends or aborts.
+    Callers that need to retain `pdf_page` objects across calls should open the document with `open_pdf()`.
+    """
     from PIL import Image
     path = Path(path)
     if path.suffix.lower() != ".pdf":
-        yield Image.open(path).convert("RGB"), None
+        with Image.open(path) as im:
+            yield im.convert("RGB"), None
         return
     doc = open_pdf(path)
-    for i in range(len(doc)):
+    try:
+        for i in range(len(doc)):
+            with PDFIUM_LOCK:
+                page = doc[i]
+                img = page.render(scale=zoom, rev_byteorder=True).to_pil().convert("RGB")
+            try:
+                yield img, page
+            finally:
+                with PDFIUM_LOCK:
+                    page.close()
+    finally:
         with PDFIUM_LOCK:
-            page = doc[i]
-            img = page.render(scale=zoom, rev_byteorder=True).to_pil().convert("RGB")
-        yield img, page
+            doc.close()

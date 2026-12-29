@@ -1,22 +1,25 @@
 """doc-parse-lite web app (PP-DocLayoutV4 + PP-OCRv6_small + LynxTSR on CPU ONNX Runtime)."""
 import argparse
+from contextlib import asynccontextmanager
 import io
 import json
 import queue
+import re
 import threading
 import time
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .engine import PaddleOCRStack, load_pages, page_count
+from .engine import PDFIUM_LOCK, PaddleOCRStack, load_pages, open_pdf, page_count
 from .markdown import document_markdown
-from .marks import mark_markdown
+from .marks import mark_markdown, ocr_items_for_page
 from .onnx_cpu import active_provider_label
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -45,6 +48,47 @@ def _safe_rel(name):
     return Path(*parts) if parts else Path("document")
 
 
+def _safe_download_header(filename: str) -> str:
+    """Build a header-injection-safe Content-Disposition attachment header."""
+    cleaned = re.sub(r'[\r\n\x00-\x1f\x7f"\\]', "_", filename or "document")
+    ascii_name = cleaned.encode("ascii", errors="replace").decode("ascii").replace("?", "_") or "document"
+    encoded = quote(cleaned, safe="")
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
+
+
+def _open_uploaded_pages(path: Path, zoom: float = 2.0):
+    """Render pages for the interactive viewer while keeping PdfDocument alive for text-layer calls."""
+    from PIL import Image
+
+    if path.suffix.lower() != ".pdf":
+        with Image.open(path) as im:
+            return None, [(im.convert("RGB"), None)]
+    doc = open_pdf(path)
+    pages = []
+    try:
+        for i in range(len(doc)):
+            with PDFIUM_LOCK:
+                page = doc[i]
+                img = page.render(scale=zoom, rev_byteorder=True).to_pil().convert("RGB")
+            pages.append((img, page))
+        return doc, pages
+    except Exception:
+        with PDFIUM_LOCK:
+            doc.close()
+        raise
+
+
+def _provider_short(providers: list[str]) -> str:
+    if not providers:
+        return "CPU"
+    first = providers[0]
+    if "Dml" in first:
+        return "DML"
+    if "CUDA" in first:
+        return "CUDA"
+    return "CPU"
+
+
 def run_batch(job):
     """Parse every file of a batch job into <out>/<relative path>.md. Takes the engine lock per page so the
     single-document view stays usable while a batch runs."""
@@ -58,17 +102,28 @@ def run_batch(job):
         try:
             it["pages"] = page_count(it["path"])
             pages = []
+            ocr_words = {}
+            use_text = job["mode"] == "auto"
             for i, (img, pdf_page) in enumerate(load_pages(it["path"]), 1):
                 if job["cancel"]:
                     raise RuntimeError("cancelled")
                 with LOCK:
-                    pages.append((i, ENGINE["stack"].parse_page(img, pdf_page, use_text_layer=job["mode"] == "auto").blocks))
+                    r = ENGINE["stack"].parse_page(img, pdf_page, use_text_layer=use_text)
+                pages.append((i, r.blocks))
+                if r.ocr_lines:
+                    ocr_words[i] = ocr_items_for_page(r.ocr_lines, it["path"], zoom=r.zoom, page=i)
                 it["done"] += 1
             dest = (out / it["name"]).with_suffix(".md")
             dest.parent.mkdir(parents=True, exist_ok=True)
             md = document_markdown(pages, source=Path(it["name"]).name)
             if job.get("marks", True):
-                md = mark_markdown(it["path"], md)
+                md = mark_markdown(
+                    it["path"],
+                    md,
+                    pages=[p for p, _ in pages],
+                    ocr_words=ocr_words,
+                    mode="auto" if use_text else "image",
+                )
             dest.write_bytes(md.encode("utf-8", errors="replace"))
             it["status"] = "done"
         except Exception as e:
@@ -83,11 +138,24 @@ def _public(job):
 
 
 def create_app(args):
-    app = FastAPI()
+    @asynccontextmanager
+    async def lifespan(_app):
+        yield
+        for doc in list(DOCS.values()):
+            pdf_doc = doc.get("pdf_doc")
+            if pdf_doc is not None:
+                with PDFIUM_LOCK:
+                    try:
+                        pdf_doc.close()
+                    except Exception:
+                        pass
+                doc["pdf_doc"] = None
+
+    app = FastAPI(lifespan=lifespan)
     work_dir = Path(args.work_dir).expanduser().resolve() if args.work_dir else Path.cwd() / "output"
     provider_label = active_provider_label()
-    device_short = "DML" if provider_label.startswith("DirectML") else "CPU"
-    devices = {"layout": device_short, "det": device_short, "rec": device_short}
+    default_short = "DML" if provider_label.startswith("DirectML") else "CPU"
+    default_devices = {"layout": default_short, "det": default_short, "rec": default_short}
 
     def doc_or_404(doc_id, n=None):
         doc = DOCS.get(doc_id)
@@ -97,12 +165,27 @@ def create_app(args):
 
     @app.get("/api/health")
     def health():
-        return {"status": ENGINE["status"], "error": ENGINE["error"], "devices": devices, "modes": MODES, "batch": True,
+        stack = ENGINE.get("stack")
+        providers = stack.session_providers() if stack is not None else {}
+        if providers:
+            devices = {name: _provider_short(provs) for name, provs in providers.items()}
+            active_labels = []
+            for label in devices.values():
+                if label not in active_labels:
+                    active_labels.append(label)
+            runtime_label = " + ".join(active_labels)
+        else:
+            devices = default_devices
+            runtime_label = provider_label
+        chart_loaded = stack.chart_classifier is not None if stack is not None else (args.chart_type_mode != "off")
+        chart_desc = args.chart_type_mode if chart_loaded else "off (model missing)"
+        return {"status": ENGINE["status"], "error": ENGINE["error"], "devices": devices, "providers": providers,
+                "modes": MODES, "batch": True,
                 "chart_type_mode": args.chart_type_mode,
                 "marks": not args.no_marks,
-                "engine": f"{provider_label} ONNX Runtime (FP32) · PP-DocLayoutV4 · PP-OCRv6 small det/rec · "
-                          f"tables: {args.table_model} · chart type mode: {args.chart_type_mode}"
-                          f"{' · marks: shrike' if not args.no_marks else ''}"}
+                "engine": f"{runtime_label} ONNX Runtime (FP32) · PP-DocLayoutV4 · PP-OCRv6 small det/rec · "
+                          f"tables: {args.table_model} · chart type mode: {chart_desc}"
+                          f"{' · marks: shrike (text + OCR)' if not args.no_marks else ''}"}
 
     @app.post("/api/documents")
     async def upload(file: UploadFile = File(...)):
@@ -114,10 +197,11 @@ def create_app(args):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(await file.read())
         try:
-            pages = list(load_pages(path))
+            pdf_doc, pages = _open_uploaded_pages(path)
         except Exception as e:
             raise HTTPException(400, f"Could not read file: {e}")
-        DOCS[doc_id] = {"name": file.filename, "path": path, "pages": pages, "results": {}}
+        DOCS[doc_id] = {"name": file.filename, "path": path, "pdf_doc": pdf_doc, "pages": pages, "results": {},
+                        "ocr_words": {}}
         return {"id": doc_id, "name": file.filename, "pages": len(pages), "sizes": [list(p[0].size) for p in pages]}
 
     @app.get("/api/documents/{doc_id}/pages/{n}.png")
@@ -140,9 +224,17 @@ def create_app(args):
                     t = time.time()
                     r = ENGINE["stack"].parse_page(image, pdf_page, use_text_layer=mode == "auto",
                                                    on_event=lambda kind, data: events.put({"type": kind, **data}))
+                    ocr_items = ocr_items_for_page(r.ocr_lines, doc.get("path"), zoom=r.zoom, page=n)
+                    doc.setdefault("ocr_words", {})[n] = ocr_items
                     md = r.markdown
                     if not args.no_marks:
-                        md = mark_markdown(doc.get("path"), md, pages=[n])
+                        md = mark_markdown(
+                            doc.get("path"),
+                            md,
+                            pages=[n],
+                            ocr_words={n: ocr_items},
+                            mode="auto" if mode == "auto" else "image",
+                        )
                     timings = {k: v for k, v in r.timings.items() if k != "total"}
                     payload = {"page": n, "markdown": md, "blocks": r.blocks, "warnings": [],
                                "seconds": round(time.time() - t, 1), "timings": timings, "counts": r.counts}
@@ -169,9 +261,11 @@ def create_app(args):
         name = Path(doc["name"] or "document").stem + ".md"
         md = document_markdown(pages, source=doc["name"] or None, page_count=len(doc["pages"]))
         if not args.no_marks and pages:
-            md = mark_markdown(doc.get("path"), md, pages=[p for p, _ in pages])
+            page_nums = [p for p, _ in pages]
+            ocr_map = {p: doc.get("ocr_words", {}).get(p, []) for p in page_nums}
+            md = mark_markdown(doc.get("path"), md, pages=page_nums, ocr_words=ocr_map, mode="auto")
         return Response(md, media_type="text/markdown",
-                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+                        headers={"Content-Disposition": _safe_download_header(name)})
 
     @app.post("/api/batch")
     async def batch_start(files: list[UploadFile] = File(...), mode: str = Form("auto"), out_dir: str = Form("")):

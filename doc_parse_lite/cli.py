@@ -3,13 +3,14 @@
 Inputs can be files or directories (all PDFs/images inside; --recursive for subfolders, mirrored in --out)."""
 import argparse
 import json
+import sys
 import time
 import traceback
 from pathlib import Path
 
 from .engine import PaddleOCRStack, load_pages
 from .markdown import document_markdown
-from .marks import mark_markdown
+from .marks import mark_markdown, ocr_items_for_page
 
 SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp"}
 
@@ -61,14 +62,23 @@ def main(argv=None):
         dest = (a.out / rel).with_suffix(".md")
         try:
             docs = []
+            ocr_words = {}
             for i, (img, pdf_page) in enumerate(load_pages(f), 1):
                 r = stack.parse_page(img, pdf_page, use_text_layer=not a.ocr_only)
                 print(f"[{n}/{len(jobs)}] {rel} p{i}: {r.timings['total']}s {r.counts}", flush=True)
                 docs.append({"page": i, "markdown": r.markdown, "blocks": r.blocks, "timings": r.timings, "counts": r.counts})
+                if r.ocr_lines:
+                    ocr_words[i] = ocr_items_for_page(r.ocr_lines, f, zoom=r.zoom, page=i)
             dest.parent.mkdir(parents=True, exist_ok=True)
             md = document_markdown([(d["page"], d["blocks"]) for d in docs], source=f.name)
             if not a.no_marks:
-                md = mark_markdown(f, md)
+                md = mark_markdown(
+                    f,
+                    md,
+                    pages=[d["page"] for d in docs],
+                    ocr_words=ocr_words,
+                    mode="image" if a.ocr_only else "auto",
+                )
             dest.write_bytes(md.encode("utf-8", errors="replace"))
             if not a.md_only:
                 dest.with_suffix(".json").write_text(json.dumps(docs, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -80,6 +90,7 @@ def main(argv=None):
     print(f"done: {len(jobs) - len(failed)}/{len(jobs)} files, {pages} pages in {time.time() - t:.1f}s -> {a.out}")
     if failed:
         print("failed:", ", ".join(failed))
+        sys.exit(1)
 
 
 if __name__ == "__main__":

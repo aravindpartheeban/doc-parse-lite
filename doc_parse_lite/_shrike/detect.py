@@ -105,22 +105,25 @@ def as_pdf(src, default_dpi=200):
     import io
     from PIL import Image, ImageSequence
     out = pdfium.PdfDocument.new()
-    with Image.open(src) as im:
-        for frame in ImageSequence.Iterator(im):
-            fr = frame.convert("RGB")
-            dpi = float((frame.info.get("dpi") or (default_dpi,))[0] or default_dpi)
-            if dpi < 30:
-                dpi = default_dpi
-            W, H = fr.width * 72.0 / dpi, fr.height * 72.0 / dpi
-            page = out.new_page(W, H)
-            obj = pdfium.PdfImage.new(out)
-            obj.set_bitmap(pdfium.PdfBitmap.from_pil(fr))
-            obj.set_matrix(pdfium.PdfMatrix().scale(W, H))
-            page.insert_obj(obj)
-            page.gen_content()
-    buf = io.BytesIO()
-    out.save(buf)
-    return buf.getvalue()
+    try:
+        with Image.open(src) as im:
+            for frame in ImageSequence.Iterator(im):
+                fr = frame.convert("RGB")
+                dpi = float((frame.info.get("dpi") or (default_dpi,))[0] or default_dpi)
+                if dpi < 30:
+                    dpi = default_dpi
+                W, H = fr.width * 72.0 / dpi, fr.height * 72.0 / dpi
+                page = out.new_page(W, H)
+                obj = pdfium.PdfImage.new(out)
+                obj.set_bitmap(pdfium.PdfBitmap.from_pil(fr))
+                obj.set_matrix(pdfium.PdfMatrix().scale(W, H))
+                page.insert_obj(obj)
+                page.gen_content()
+        buf = io.BytesIO()
+        out.save(buf)
+        return buf.getvalue()
+    finally:
+        out.close()
 
 
 def page_mode(pdf_path, index):
